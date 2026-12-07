@@ -8,7 +8,7 @@ names** that Telegraf wrote to InfluxDB (`<measurement>_<field>`, e.g. `powerflo
 | | before | after |
 |---|---|---|
 | Fronius Solar API | Telegraf `inputs.http` → InfluxDB | json-exporter, scraped by VictoriaMetrics |
-| forecast.solar | Telegraf → InfluxDB | `forecast/fetch-forecast.sh` (CSV import) |
+| forecast.solar | Telegraf → InfluxDB | `forecast/fetch-forecast.sh` (now computed from Open-Meteo, CSV import) |
 | History | InfluxDB buckets | one-time import via line protocol |
 
 Labels differ between old and new data (old: `host`, `url`, `influxdb_bucket`; new: `job`, `module`,

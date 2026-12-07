@@ -3,3 +3,4 @@ docker-compose/compose.override.yaml
 docker-compose/local/
 tsun-cache/
 tsun-import.jsonl
+.DS_Store

@@ -26,6 +26,8 @@ Fronius systems. No support or warranty is provided. Use at your own risk.
   price changes are applied exactly when they take effect.
 - **Balcony power plant** (optional, measured by a Shelly plug) is added to production, home usage, autonomy
   and savings (see [Balcony power plant](#balcony-power-plant)).
+- **PV forecast from Open-Meteo** (optional, free, no API key) instead of forecast.solar: several module
+  planes and inverters with AC clipping (see [PV forecast](#pv-forecast)).
 - **Wattpilot & Ohmpilot:** energy into the car and into hot water, split into PV and grid
   (see [Wattpilot and Ohmpilot](#wattpilot-and-ohmpilot)).
 - **Readable on tablets and phones:** autonomy and self consumption as percent gauges (today, yesterday,
@@ -39,7 +41,7 @@ Fronius inverter ──(Solar API v1, HTTP/JSON)──> json-exporter :7979
                                                       ▲
                                                       │ scrape /probe every 60s
                                                       │
-forecast.solar ──> fetch-forecast.sh ──(CSV import)──> VictoriaMetrics :8428 ──> Grafana
+Open-Meteo ─────> fetch-forecast.sh ──(CSV import)──> VictoriaMetrics :8428 ──> Grafana
                                                       │
 Fronius Wattpilot ──(WebSocket)──> wattpilot-exporter :9101 (optional)
 Shelly plug (balcony power plant) ──(HTTP/JSON)──> json-exporter (optional)
@@ -50,7 +52,7 @@ The Ohmpilot is read through the inverter's Solar API (json-exporter module `fro
 ## Requirements
 
 - Fronius inverter with **Solar API v1 enabled** (inverter web UI → Communication → Solar API).
-  Developed with Symo GEN24 10.0, Smart Meter TS 65A-3 (meter location: grid interconnection point) and
+  Built and tested with Symo GEN24 8.0, Smart Meter TS 65A-3 (meter location: grid interconnection point) and
   BYD Battery-Box Premium HVS. Min/max values in the panels match this setup.
 - **VictoriaMetrics** (single-node or cluster/vmagent). Plain Prometheus is not enough: the queries use
   MetricsQL functions such as `first_over_time`, `sum_gt_over_time` and `timezone_offset`.
@@ -58,7 +60,8 @@ The Ohmpilot is read through the inverter's Solar API (json-exporter module `fro
   - [VictoriaMetrics datasource](https://grafana.com/grafana/plugins/victoriametrics-metrics-datasource/)
   - [Sun and Moon](https://grafana.com/grafana/plugins/fetzerch-sunandmoon-datasource/) (sun altitude in the
     "Energy Usage" panel), configured with your latitude/longitude
-- Optional: a [forecast.solar](https://forecast.solar) URL for the "Expected yield" panel.
+- Optional: tilt, orientation and kWp of your modules for the "Expected yield" panel, see
+  [PV forecast](#pv-forecast) (computed from the free [Open-Meteo](https://open-meteo.com) irradiance forecast).
 - Optional: a **balcony power plant** behind a Shelly Gen2+/Gen3 plug, see
   [Balcony power plant](#balcony-power-plant).
 - Optional: Fronius **Wattpilot** and/or **Ohmpilot** for the "Wattpilot & Ohmpilot" row, see
@@ -72,7 +75,7 @@ Starts json-exporter, VictoriaMetrics and Grafana with provisioned datasources a
 cd docker-compose
 cp .env.example .env    # set FRONIUS_HOST, LATITUDE, LONGITUDE, GRAFANA_ADMIN_PASSWORD
 docker compose up -d
-# with forecast (set FORECAST_URL in .env first):
+# with forecast (set PV_PLANES in .env first):
 docker compose --profile forecast up -d
 # with Wattpilot (set WATTPILOT_HOST and WATTPILOT_PASSWORD in .env first):
 docker compose --profile wattpilot up -d
@@ -91,8 +94,6 @@ Grafana Helm chart). VictoriaMetrics and Grafana are expected to exist already.
 
 ```bash
 kubectl create namespace monitoring
-kubectl -n monitoring create secret generic pv-forecast \
-  --from-literal=FORECAST_URL='https://api.forecast.solar/estimate/watthours/<lat>/<lon>/<dec>/<az>/<kwp>?time=utc'
 kubectl -n monitoring create secret generic wattpilot --from-literal=WATTPILOT_PASSWORD='<password>'
 kubectl apply --server-side -k .
 ```
@@ -101,8 +102,9 @@ Without a Wattpilot, remove `kubernetes/wattpilot-exporter.yaml` and the `wattpi
 from [kustomization.yaml](kustomization.yaml) (and skip the `wattpilot` secret).
 
 For Argo CD or Flux, point an application at this repository (or a fork of it) and override the namespace with
-an overlay if needed. Adjust `VM_URL` in [kubernetes/pv-forecast-cronjob.yaml](kubernetes/pv-forecast-cronjob.yaml)
-to your VictoriaMetrics service and `WATTPILOT_HOST` in
+an overlay if needed. Adjust `VM_URL`, location and planes in
+[kubernetes/pv-forecast-cronjob.yaml](kubernetes/pv-forecast-cronjob.yaml) to your VictoriaMetrics service and
+system (see [PV forecast](#pv-forecast)) and `WATTPILOT_HOST` in
 [kubernetes/wattpilot-exporter.yaml](kubernetes/wattpilot-exporter.yaml) to your Wattpilot.
 
 Then add the scrape jobs from [victoriametrics/scrape.yml](victoriametrics/scrape.yml) to your VictoriaMetrics or
@@ -123,6 +125,36 @@ vmagent config, with `json-exporter:7979` replaced by `json-exporter.monitoring.
    [Wattpilot and Ohmpilot](#wattpilot-and-ohmpilot).
 5. Import [grafana/dashboard.json](grafana/dashboard.json) (Dashboards → New → Import) and select your
    VictoriaMetrics datasource in the variable at the top of the dashboard.
+
+## PV forecast
+
+[forecast/fetch-forecast.sh](forecast/fetch-forecast.sh) fetches the irradiance on each module plane from
+[Open-Meteo](https://open-meteo.com) (15 minute values for 3 days, free for non-commercial use, no API key) and
+computes the expected power as `irradiance / 1000 × kWp × PR`, capped at the AC limit of the inverter. The
+result is stored as `pv_forecast_watthours_value` (Wh accumulated per local day), the same metric that
+forecast.solar delivered before.
+
+| Variable | Example | Meaning |
+|---|---|---|
+| `LATITUDE`, `LONGITUDE` | `48.2`, `16.37` | location of the system |
+| `PV_PLANES` | `30:-90:4.2:main 30:90:4.2:main 35:0:0.8:balcony` | one `<tilt>:<azimuth>:<kWp>[:<inverter>]` per plane |
+| `PV_AC_LIMITS` | `main:8000 balcony:800` | optional AC limit per inverter in W |
+| `PV_PR` | `0.80` | performance ratio (default 0.80) |
+
+- **Tilt**: 0 = horizontal, 90 = vertical.
+- **Azimuth**: 0 = south, -90 = east, 90 = west, ±180 = north, i.e. the compass bearing minus 180
+  (a roof facing 135° south-east is `-45`). forecast.solar uses the same convention.
+- **AC limit**: modules with more kWp than the inverter are clipped at its AC power. A grid feed-in limit
+  (e.g. 60 %/70 % rules) limits the export only, not the generation, so it does not belong here.
+- **PR**: 0.80 matched the author's system over a year within ±1 % (median of daily yields). Compare
+  "Expected yield" with the actual yield for a few weeks and adjust. Snow on the modules is not forecast.
+- **Balcony power plant**: the dashboard adds it to production, so add its plane with its own inverter and
+  AC limit (e.g. `35:0:0.8:balcony` and `balcony:800`) to compare like with like.
+- Planes are fetched one request each per run, so a run with 3 planes every 15 minutes makes 288 requests per
+  day (limit: 10,000).
+
+If you used forecast.solar before: replace `FORECAST_URL` with the variables above, the dashboard and the
+stored history keep working. Values of the old forecast with future timestamps disappear after a few days.
 
 ## Wattpilot and Ohmpilot
 
@@ -320,7 +352,7 @@ See [migration/influxdb-to-victoriametrics.md](migration/influxdb-to-victoriamet
 
 - Dashboard and original Telegraf/InfluxDB setup: [chpro/fronius-grafana-dashboard](https://github.com/chpro/fronius-grafana-dashboard)
 - [Grafana](https://github.com/grafana/grafana), [VictoriaMetrics](https://github.com/VictoriaMetrics/VictoriaMetrics),
-  [json_exporter](https://github.com/prometheus-community/json_exporter), [forecast.solar](https://forecast.solar)
+  [json_exporter](https://github.com/prometheus-community/json_exporter), [Open-Meteo](https://open-meteo.com)
 
 The original project credits:
 
