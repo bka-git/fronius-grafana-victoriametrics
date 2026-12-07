@@ -1,7 +1,5 @@
-# Imports the forecast.solar forecast into VictoriaMetrics every 15 minutes.
-# Expects a Secret "pv-forecast" with key FORECAST_URL:
-#   kubectl -n <namespace> create secret generic pv-forecast \
-#     --from-literal=FORECAST_URL='https://api.forecast.solar/estimate/watthours/<lat>/<lon>/<dec>/<az>/<kwp>?time=utc'
+# Computes the PV forecast from Open-Meteo every 15 minutes and imports it into VictoriaMetrics.
+# Set location and planes below, see forecast/fetch-forecast.sh for the format.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -35,11 +33,20 @@ spec:
                 - name: VM_URL
                   # adjust to your VictoriaMetrics service
                   value: http://victoria-metrics:8428
-                - name: FORECAST_URL
-                  valueFrom:
-                    secretKeyRef:
-                      name: pv-forecast
-                      key: FORECAST_URL
+                # adjust to your system
+                - name: LATITUDE
+                  value: "48.2"
+                - name: LONGITUDE
+                  value: "16.37"
+                # <tilt>:<azimuth>:<kWp>[:<inverter>], azimuth 0 = south, -90 = east, 90 = west
+                - name: PV_PLANES
+                  value: "30:0:5.0:main"
+                # optional AC limit per inverter in W
+                - name: PV_AC_LIMITS
+                  value: "main:5000"
+                # optional performance ratio, compare with your actual yield
+                - name: PV_PR
+                  value: "0.80"
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true

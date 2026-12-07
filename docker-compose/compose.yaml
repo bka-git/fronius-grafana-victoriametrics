@@ -1,8 +1,8 @@
-# Complete stack: json-exporter + VictoriaMetrics + Grafana (+ optional forecast.solar import)
+# Complete stack: json-exporter + VictoriaMetrics + Grafana (+ optional Open-Meteo PV forecast)
 #
 #   cp .env.example .env   # adjust values
 #   docker compose up -d                       # without forecast
-#   docker compose --profile forecast up -d    # with forecast (needs FORECAST_URL)
+#   docker compose --profile forecast up -d    # with forecast (needs PV_PLANES)
 #   docker compose --profile wattpilot up -d   # with Wattpilot (needs WATTPILOT_HOST/PASSWORD)
 #
 # Grafana: http://localhost:3000 (admin / GRAFANA_ADMIN_PASSWORD), dashboard "Fronius PV (VictoriaMetrics)"
@@ -23,7 +23,7 @@ services:
       - -retentionPeriod=10y
       - -promscrape.config=/etc/victoriametrics/scrape.yml
       - -promscrape.configCheckInterval=1m
-      # forecast.solar delivers values with timestamps in the future
+      # the PV forecast has timestamps in the future
       - -futureRetention=7d
       # Wattpilot/Ohmpilot PV share over more than ~69 days (1 minute subqueries)
       - -search.maxPointsSubqueryPerTimeseries=1100000
@@ -70,7 +70,11 @@ services:
     profiles: [forecast]
     command: ["/bin/sh", "-c", "while true; do /bin/sh /fetch-forecast.sh || true; sleep 900; done"]
     environment:
-      FORECAST_URL: ${FORECAST_URL:-}
+      LATITUDE: ${LATITUDE:-48.2}
+      LONGITUDE: ${LONGITUDE:-16.37}
+      PV_PLANES: ${PV_PLANES:-}
+      PV_AC_LIMITS: ${PV_AC_LIMITS:-}
+      PV_PR: ${PV_PR:-0.80}
       VM_URL: http://victoriametrics:8428
     volumes:
       - ../forecast/fetch-forecast.sh:/fetch-forecast.sh:ro
